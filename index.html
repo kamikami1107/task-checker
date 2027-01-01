@@ -1195,7 +1195,7 @@
                               <span class="ml-1 text-brand-600 dark:text-brand-400">${scoreText}</span>
                             </div>
                             ${g.targetReachDate ? `<div class="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 mt-0.5">スコア到達目標：${formatShortJpDate(g.targetReachDate)}${g.targetReachDays ? `（${g.targetReachDays}日後設定）` : ''}</div>` : ''}
-                            ${g.examDate ? `<div class="text-[10px] text-slate-500 dark:text-slate-400">試験日：${formatShortJpDate(g.examDate)}${examLeft !== null && examLeft >= 0 ? `（あと${examLeft}日）` : ''}</div>` : ''}
+                            ${g.examDate ? `<div class="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/60 text-[11px] font-extrabold text-amber-800 dark:text-amber-300">📅 試験日：${formatShortJpDate(g.examDate)}${examLeft !== null && examLeft >= 0 ? `（あと${examLeft}日）` : ''}</div>` : ''}
                           </div>
                         </div>
                         ${primaryBadge ? `<span class="shrink-0 text-[10px] font-extrabold px-2 py-1 rounded-full ${primaryCls}">${primaryBadge}</span>` : `<span class="shrink-0 text-[10px] font-bold text-brand-600 dark:text-brand-400">設定 →</span>`}
@@ -1758,6 +1758,33 @@
                   ` : `<span class="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">全期間表示済</span>`}
                 </div>
 
+                ${(() => {
+                  const dateCounts = {};
+                  (state.project.targetGoals || []).forEach(g => {
+                    if (!g || !g.examDate) return;
+                    if (!dateCounts[g.examDate]) dateCounts[g.examDate] = [];
+                    dateCounts[g.examDate].push(g.examName || g.preset || '試験');
+                  });
+                  const conflicts = Object.entries(dateCounts).filter(([, names]) => names.length >= 2);
+                  if (conflicts.length === 0) return '';
+                  return `
+                    <div class="mx-3 mt-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 px-3.5 py-2.5 space-y-1">
+                      <div class="text-xs font-extrabold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                        <span>⚠️</span>
+                        <span>試験日が重なっています（再設定をおすすめします）</span>
+                      </div>
+                      ${conflicts.map(([d, names]) => `
+                        <div class="text-[11px] font-semibold text-amber-700 dark:text-amber-200">
+                          ・${formatShortJpDate(d)}：${names.map(n => escapeHtml(n)).join(' / ')}
+                        </div>
+                      `).join('')}
+                      <div class="text-[10px] text-amber-700/90 dark:text-amber-300/90">
+                        同じ日に複数の試験が選択されています。どちらかの日程を解除して別日に再設定してください。
+                      </div>
+                    </div>
+                  `;
+                })()}
+
                 <div id="exam-master-scroll-container" class="max-h-[440px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                   ${visibleEntries.map(([ym, monthItems]) => {
                     const y = Number(ym.slice(0, 4));
@@ -1773,13 +1800,17 @@
                             const daysLeft = getDaysUntil(item.date);
                             const isPast = daysLeft !== null && daysLeft < 0;
                             const isSelected = isMasterItemSelected(item);
+                            const sameDateSelectedCount = (state.project.targetGoals || []).filter(g => g && g.examDate === item.date).length;
+                            const isDateConflict = isSelected && sameDateSelectedCount >= 2;
                             const remainLabel = daysLeft === null ? '' : (daysLeft > 0 ? `あと ${daysLeft}日` : (daysLeft === 0 ? '本日' : '終了'));
                             const isTentative = item.status === 'tentative';
                             return `
                               <div class="rounded-xl bg-white dark:bg-slate-900 border p-3 transition-all ${
-                                isSelected
-                                  ? 'border-emerald-500 ring-2 ring-emerald-500/20'
-                                  : 'border-slate-200 dark:border-slate-700'
+                                isDateConflict
+                                  ? 'border-amber-500 ring-2 ring-amber-500/25'
+                                  : isSelected
+                                    ? 'border-emerald-500 ring-2 ring-emerald-500/20'
+                                    : 'border-slate-200 dark:border-slate-700'
                               } ${isPast ? 'opacity-60' : ''}">
                                 <div class="flex items-start justify-between gap-2">
                                   <div class="min-w-0 flex-1">
@@ -1790,6 +1821,7 @@
                                       ${isTentative
                                         ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">開催目安（要公式確認）</span>'
                                         : '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300">公式確認済</span>'}
+                                      ${isDateConflict ? '<span class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-300">⚠️ 試験日重複・要再設定</span>' : ''}
                                     </div>
                                     <div class="text-xs font-semibold text-slate-700 dark:text-slate-200 mt-1">${escapeHtml(item.label)}</div>
                                     ${item.deadline ? `<div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">${escapeHtml(item.deadline)}</div>` : ''}
@@ -1988,9 +2020,6 @@
           <!-- パターン5：JSONテンプレート & バックアップ -->
           <section class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 shadow-sm space-y-3">
             <h2 class="text-sm font-extrabold">汎用テンプレート（JSON）＆データ管理</h2>
-            <p class="text-xs text-slate-500 dark:text-slate-400">
-              英語以外の資格勉強・筋トレ・読書などへ応用するときは、JSONテンプレートを編集・差し替えできます。
-            </p>
             <div class="grid grid-cols-2 gap-2">
               <button type="button" data-action="open-json-editor"
                 class="py-2.5 px-3 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold">
@@ -2008,10 +2037,6 @@
                 class="py-2.5 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 text-xs font-bold">
                 バックアップから復元
               </button>
-              <button type="button" data-action="reset-default"
-                class="col-span-2 py-2.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400 text-xs font-bold">
-                英語6ステップに戻す
-              </button>
               <input id="input-restore-backup" type="file" accept="application/json,.json" data-action="restore-backup-file" class="hidden" />
             </div>
           </section>
@@ -2024,9 +2049,6 @@
                 ${escapeHtml(fbSyncStatus)}${fbSyncTimeText ? ` (${escapeHtml(fbSyncTimeText)})` : ''}
               </span>
             </div>
-            <p class="text-xs text-slate-500 dark:text-slate-400">
-              Firebase の設定を貼り付けてログインすると、iPhone ホーム画面アイコン・Safari・PC 間でタスクと学習履歴がリアルタイムに自動同期されます。
-            </p>
             ${fbUser ? `
               <div class="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 p-3 flex items-center justify-between gap-2">
                 <div class="min-w-0">
@@ -2089,7 +2111,7 @@
               ${lastSavedAtText ? `オートセーブ有効（最終保存: ${escapeHtml(lastSavedAtText)}）` : 'オートセーブ有効'}
             </div>
             <div class="text-[11px] font-medium text-slate-400 dark:text-slate-500">
-              Version: update10 (2027-01-01)
+              Version: update11 (2027-01-01)
             </div>
           </div>
         `;
@@ -2682,7 +2704,12 @@
               state.project.targetGoals = goals;
               saveState();
               renderAll();
-              showToast(`🎯 ${displayName}（${formatShortJpDate(found.date)}）を追加しました（計 ${goals.length}件）`);
+              const conflictCount = goals.filter(g => g.examDate === found.date).length;
+              if (conflictCount >= 2) {
+                showToast(`⚠️ ${formatShortJpDate(found.date)} は他の試験日と重複しています。再設定を確認してください`);
+              } else {
+                showToast(`🎯 ${displayName}（${formatShortJpDate(found.date)}）を追加しました（計 ${goals.length}件）`);
+              }
             }
           }
         } else if (action === 'remove-goal') {
