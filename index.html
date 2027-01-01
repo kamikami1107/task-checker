@@ -123,6 +123,13 @@
   <script>
     (() => {
       const STORAGE_KEY = 'study_flow_pwa_state_v1';
+      const BACKUP_STORAGE_KEY = 'study_flow_pwa_state_backup_v1';
+      const IDB_NAME = 'TaskCheckerDB';
+      const IDB_VERSION = 1;
+      const IDB_STORE = 'state';
+      const IDB_KEY = 'latest';
+      let lastSavedAtText = '';
+      let pendingInputSaveTimer = null;
       const THEME_KEY = 'study_flow_pwa_theme_v1';
 
       const EXAM_PRESETS = ['IELTS', 'TOEIC', 'TOEFL iBT', '英検', 'カスタム'];
@@ -531,54 +538,157 @@
       // Toast State
       let toastTimeout = null;
 
-      function loadState() {
-        try {
-          const raw = localStorage.getItem(STORAGE_KEY);
-          if (!raw) return createInitialState();
-          const parsed = JSON.parse(raw);
-          if (!parsed || !parsed.project || !Array.isArray(parsed.project.units) || !Array.isArray(parsed.project.pairs)) {
-            return createInitialState();
-          }
-          parsed.logs = parsed.logs || {};
-          parsed.widgetConfig = parsed.widgetConfig || { mode: 'allUnitsDayGrid', pinnedUnitId: parsed.project.units[0]?.id || null };
-          if (!Array.isArray(parsed.project.targetGoals)) {
-            if (parsed.project.targetGoal) {
-              parsed.project.targetGoals = [{ id: 'goal_migrated_1', ...parsed.project.targetGoal }];
-            } else {
-              parsed.project.targetGoals = createDefaultTargetGoals();
-            }
-          }
-          parsed.ieltsFilter = parsed.ieltsFilter || createDefaultIeltsFilter();
-          parsed.toeicFilter = parsed.toeicFilter || createDefaultToeicFilter();
-          parsed.eikenFilter = parsed.eikenFilter || createDefaultEikenFilter();
-          parsed.toeflFilter = parsed.toeflFilter || createDefaultToeflFilter();
-          parsed.project.targetGoals = parsed.project.targetGoals.map(g => ({
-            ...g,
-            preset: g.preset === 'TOEIC L&R' ? 'TOEIC' : g.preset,
-            targetReachDays: typeof g.targetReachDays === 'number' ? g.targetReachDays : null,
-            targetReachDate: typeof g.targetReachDate === 'string' ? g.targetReachDate : ''
-          }));
-          const hasAllToeic = Array.isArray(parsed.examMaster) && parsed.examMaster.some(i => i.preset === 'TOEIC' && i.subType === 'TOEIC S&W');
-          const hasAllEiken = Array.isArray(parsed.examMaster) && parsed.examMaster.some(i => i.preset === '英検' && i.subType === '準2級プラス');
-          const defaultMaterialById = Object.fromEntries(createDefaultEnglishProject().units.map(u => [u.id, u.material || '']));
-          parsed.project.units = parsed.project.units.map(u => ({
-            ...u,
-            material: typeof u.material === 'string' ? u.material : (defaultMaterialById[u.id] || '')
-          }));
-          const hasFullToefl = Array.isArray(parsed.examMaster) && parsed.examMaster.some(i => i.preset === 'TOEFL iBT' && i.date >= '2027-05-01');
-          parsed.examMaster = (hasAllToeic && hasAllEiken && hasFullToefl) ? parsed.examMaster : createDefaultExamMaster();
-          normalizeUnitOrders(parsed.project);
-          return parsed;
-        } catch (e) {
-          return createInitialState();
+      function formatTimeNow() {
+        const d = new Date();
+        const pad = n => String(n).padStart(2, '0');
+        return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      }
+
+      function migrateAndNormalizeState(parsed) {
+        if (!parsed || !parsed.project || !Array.isArray(parsed.project.units) || !Array.isArray(parsed.project.pairs)) {
+          return null;
         }
+        parsed.logs = parsed.logs && typeof parsed.logs === 'object' ? parsed.logs : {};
+        parsed.widgetConfig = parsed.widgetConfig || { mode: 'allUnitsDayGrid', pinnedUnitId: parsed.project.units[0]?.id || null };
+        if (!Array.isArray(parsed.project.targetGoals)) {
+          if (parsed.project.targetGoal) {
+            parsed.project.targetGoals = [{ id: 'goal_migrated_1', ...parsed.project.targetGoal }];
+          } else {
+            parsed.project.targetGoals = createDefaultTargetGoals();
+          }
+        }
+        parsed.ieltsFilter = parsed.ieltsFilter || createDefaultIeltsFilter();
+        parsed.toeicFilter = parsed.toeicFilter || createDefaultToeicFilter();
+        parsed.eikenFilter = parsed.eikenFilter || createDefaultEikenFilter();
+        parsed.toeflFilter = parsed.toeflFilter || createDefaultToeflFilter();
+        parsed.project.targetGoals = parsed.project.targetGoals.map(g => ({
+          ...g,
+          preset: g.preset === 'TOEIC L&R' ? 'TOEIC' : g.preset,
+          targetReachDays: typeof g.targetReachDays === 'number' ? g.targetReachDays : null,
+          targetReachDate: typeof g.targetReachDate === 'string' ? g.targetReachDate : ''
+        }));
+        const defaultMaterialById = Object.fromEntries(createDefaultEnglishProject().units.map(u => [u.id, u.material || '']));
+        parsed.project.units = parsed.project.units.map(u => ({
+          ...u,
+          pairId: typeof u.pairId === 'string' ? u.pairId : '',
+          material: typeof u.material === 'string' ? u.material : (defaultMaterialById[u.id] || '')
+        }));
+        const hasAllToeic = Array.isArray(parsed.examMaster) && parsed.examMaster.some(i => i.preset === 'TOEIC' && i.subType === 'TOEIC S&W');
+        const hasAllEiken = Array.isArray(parsed.examMaster) && parsed.examMaster.some(i => i.preset === '英検' && i.subType === '準2級プラス');
+        const hasFullToefl = Array.isArray(parsed.examMaster) && parsed.examMaster.some(i => i.preset === 'TOEFL iBT' && i.date >= '2027-05-01');
+        parsed.examMaster = (hasAllToeic && hasAllEiken && hasFullToefl) ? parsed.examMaster : createDefaultExamMaster();
+        if (typeof parsed.updatedAt !== 'number') parsed.updatedAt = 0;
+        normalizeUnitOrders(parsed.project);
+        return parsed;
+      }
+
+      function tryParseStateFromKey(key) {
+        try {
+          const raw = localStorage.getItem(key);
+          if (!raw) return null;
+          return migrateAndNormalizeState(JSON.parse(raw));
+        } catch (e) {
+          return null;
+        }
+      }
+
+      function openStateDb() {
+        return new Promise((resolve, reject) => {
+          if (typeof indexedDB === 'undefined') {
+            reject(new Error('IndexedDB unavailable'));
+            return;
+          }
+          const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+          req.onupgradeneeded = (ev) => {
+            const db = ev.target.result;
+            if (!db.objectStoreNames.contains(IDB_STORE)) {
+              db.createObjectStore(IDB_STORE);
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+        });
+      }
+
+      function idbSaveState(snapshotJson) {
+        openStateDb().then(db => {
+          try {
+            const tx = db.transaction(IDB_STORE, 'readwrite');
+            tx.objectStore(IDB_STORE).put(snapshotJson, IDB_KEY);
+          } catch (e) { /* ignore mirror failure */ }
+        }).catch(() => { /* ignore in restricted environments */ });
+      }
+
+      function idbLoadState() {
+        return openStateDb().then(db => new Promise((resolve) => {
+          try {
+            const tx = db.transaction(IDB_STORE, 'readonly');
+            const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
+            req.onsuccess = () => {
+              if (!req.result) return resolve(null);
+              try {
+                const parsed = typeof req.result === 'string' ? JSON.parse(req.result) : req.result;
+                resolve(migrateAndNormalizeState(parsed));
+              } catch (e) {
+                resolve(null);
+              }
+            };
+            req.onerror = () => resolve(null);
+          } catch (e) {
+            resolve(null);
+          }
+        })).catch(() => null);
+      }
+
+      function updateAutoSaveStatusUI() {
+        const el = document.getElementById('autosave-status-label');
+        if (el) {
+          el.textContent = lastSavedAtText ? `オートセーブ有効（最終保存: ${lastSavedAtText}）` : 'オートセーブ有効';
+        }
+      }
+
+      function loadState() {
+        const primary = tryParseStateFromKey(STORAGE_KEY);
+        const backup = tryParseStateFromKey(BACKUP_STORAGE_KEY);
+        if (primary && backup) {
+          return (backup.updatedAt > primary.updatedAt) ? backup : primary;
+        }
+        if (primary) return primary;
+        if (backup) return backup;
+        return createInitialState();
       }
 
       function saveState() {
         try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          state.updatedAt = Date.now();
+          const serialized = JSON.stringify(state);
+          localStorage.setItem(STORAGE_KEY, serialized);
+          if (state.project && Array.isArray(state.project.units) && state.project.units.length > 0) {
+            localStorage.setItem(BACKUP_STORAGE_KEY, serialized);
+          }
+          idbSaveState(serialized);
+          lastSavedAtText = formatTimeNow();
+          updateAutoSaveStatusUI();
         } catch (e) {
           showToast('保存領域への書き込みに失敗しました');
+        }
+      }
+
+      async function restoreFromIndexedDbIfNeeded() {
+        const idbState = await idbLoadState();
+        if (!idbState) return;
+        const localHasData = !!tryParseStateFromKey(STORAGE_KEY) || !!tryParseStateFromKey(BACKUP_STORAGE_KEY);
+        const localUpdatedAt = typeof state.updatedAt === 'number' ? state.updatedAt : 0;
+        if (!localHasData || idbState.updatedAt > localUpdatedAt) {
+          state = idbState;
+          try {
+            const serialized = JSON.stringify(state);
+            localStorage.setItem(STORAGE_KEY, serialized);
+            localStorage.setItem(BACKUP_STORAGE_KEY, serialized);
+          } catch (e) { /* ignore */ }
+          lastSavedAtText = formatTimeNow();
+          renderAll();
+          showToast('保存データを自動復元しました');
         }
       }
 
@@ -1876,15 +1986,25 @@
                 class="py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-xs font-bold">
                 全データバックアップ
               </button>
+              <button type="button" data-action="restore-backup"
+                class="py-2.5 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 text-xs font-bold">
+                バックアップから復元
+              </button>
               <button type="button" data-action="reset-default"
-                class="py-2.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400 text-xs font-bold">
+                class="col-span-2 py-2.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400 text-xs font-bold">
                 英語6ステップに戻す
               </button>
+              <input id="input-restore-backup" type="file" accept="application/json,.json" data-action="restore-backup-file" class="hidden" />
             </div>
           </section>
 
-          <div class="text-center text-[11px] font-medium text-slate-400 dark:text-slate-500 pt-1 pb-2">
-            Version: update8 (2027-01-01)
+          <div class="text-center space-y-0.5 pt-1 pb-2">
+            <div id="autosave-status-label" class="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+              ${lastSavedAtText ? `オートセーブ有効（最終保存: ${escapeHtml(lastSavedAtText)}）` : 'オートセーブ有効'}
+            </div>
+            <div class="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+              Version: update9 (2027-01-01)
+            </div>
           </div>
         `;
       }
@@ -2028,20 +2148,28 @@
               <input id="edit-u-color" type="color" value="${escapeHtml(unit.colorHex)}"
                 class="mt-1 h-10 w-20 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent cursor-pointer" />
             </label>
+            <div id="unit-autosave-indicator" class="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 pt-1">
+              入力すると自動で保存されます
+            </div>
           </div>
         `;
         const footerHtml = `
-          <button type="button" id="btn-cancel-unit" class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 dark:bg-slate-800">キャンセル</button>
-          <button type="button" id="btn-save-unit" class="px-4 py-2 rounded-xl text-xs font-bold bg-brand-600 text-white">保存する</button>
+          <button type="button" id="btn-cancel-unit" class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 dark:bg-slate-800">閉じる</button>
+          <button type="button" id="btn-save-unit" class="px-4 py-2 rounded-xl text-xs font-bold bg-brand-600 text-white">保存して閉じる</button>
         `;
         openGenericModal(isEdit ? '単元を編集' : '新しい単元を追加', bodyHtml, footerHtml);
 
-        document.getElementById('btn-cancel-unit').addEventListener('click', closeGenericModal);
-        document.getElementById('btn-save-unit').addEventListener('click', () => {
-          const title = document.getElementById('edit-u-title').value.trim();
+        let committedUnitExists = isEdit;
+        let unitAutoSaveTimer = null;
+        const persistUnitFromModal = (silent) => {
+          const titleEl = document.getElementById('edit-u-title');
+          if (!titleEl) return false;
+          const title = titleEl.value.trim();
+          const indicator = document.getElementById('unit-autosave-indicator');
           if (!title) {
-            showToast('単元名を入力してください');
-            return;
+            if (!silent) showToast('単元名を入力してください');
+            if (indicator) indicator.textContent = '単元名を入力すると自動で保存されます';
+            return false;
           }
           const updatedUnit = {
             ...unit,
@@ -2054,16 +2182,49 @@
             targetDays: unit.targetDays || 100,
             colorHex: document.getElementById('edit-u-color').value || '#2563EB'
           };
-          if (isEdit) {
+          if (committedUnitExists) {
             state.project.units = state.project.units.map(u => u.id === unit.id ? updatedUnit : u);
           } else {
             state.project.units.push(updatedUnit);
+            committedUnitExists = true;
           }
           normalizeUnitOrders(state.project);
           saveState();
+          if (indicator) {
+            indicator.textContent = `自動保存済み（${lastSavedAtText}）`;
+          }
+          return true;
+        };
+
+        ['edit-u-title', 'edit-u-material', 'edit-u-subtitle', 'edit-u-pair', 'edit-u-wd', 'edit-u-we', 'edit-u-color'].forEach(id => {
+          const el = document.getElementById(id);
+          if (!el) return;
+          el.addEventListener('input', () => {
+            clearTimeout(unitAutoSaveTimer);
+            unitAutoSaveTimer = setTimeout(() => persistUnitFromModal(true), 250);
+          });
+          el.addEventListener('change', () => {
+            clearTimeout(unitAutoSaveTimer);
+            persistUnitFromModal(true);
+          });
+          el.addEventListener('blur', () => {
+            clearTimeout(unitAutoSaveTimer);
+            persistUnitFromModal(true);
+          });
+        });
+
+        document.getElementById('btn-cancel-unit').addEventListener('click', () => {
+          clearTimeout(unitAutoSaveTimer);
+          persistUnitFromModal(true);
           closeGenericModal();
           renderAll();
-          showToast(isEdit ? '単元を更新しました' : '新しい単元を追加しました');
+        });
+        document.getElementById('btn-save-unit').addEventListener('click', () => {
+          clearTimeout(unitAutoSaveTimer);
+          if (!persistUnitFromModal(false)) return;
+          closeGenericModal();
+          renderAll();
+          showToast(isEdit ? '単元を更新・保存しました' : '新しい単元を追加・保存しました');
         });
       }
 
@@ -2289,6 +2450,12 @@
           document.body.removeChild(a);
           setTimeout(() => URL.revokeObjectURL(url), 4000);
           showToast('全データバックアップを保存しました');
+        } else if (action === 'restore-backup') {
+          const input = document.getElementById('input-restore-backup');
+          if (input) {
+            input.value = '';
+            input.click();
+          }
         } else if (action === 'reset-default') {
           state.project = createDefaultEnglishProject();
           saveState();
@@ -2560,11 +2727,85 @@
           if (action === 'goal-enabled' || action === 'goal-exam-date') {
             showToast('目標設定を更新しました');
           }
+        } else if (action === 'restore-backup-file') {
+          const file = el.files && el.files[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            try {
+              const raw = String(reader.result || '');
+              const parsed = JSON.parse(raw);
+              let candidate = null;
+              if (parsed && parsed.project && Array.isArray(parsed.project.units) && Array.isArray(parsed.project.pairs)) {
+                candidate = parsed;
+              } else if (parsed && Array.isArray(parsed.units) && Array.isArray(parsed.pairs)) {
+                candidate = { ...state, project: parsed };
+              }
+              const migrated = migrateAndNormalizeState(candidate);
+              if (!migrated) {
+                showToast('バックアップJSONの形式が正しくありません');
+                return;
+              }
+              state = migrated;
+              saveState();
+              renderAll();
+              showToast(`バックアップから復元しました（${state.project.units.length}単元）`);
+            } catch (err) {
+              showToast('JSONファイルの読み込みに失敗しました');
+            } finally {
+              el.value = '';
+            }
+          };
+          reader.onerror = () => {
+            showToast('ファイルの読み込みに失敗しました');
+            el.value = '';
+          };
+          reader.readAsText(file);
         }
       });
 
+      // 設定画面のテキスト入力中も自動で保存（blur/change待ちによる取りこぼし防止）
+      mainEl.addEventListener('input', (e) => {
+        const el = e.target;
+        const action = el.getAttribute && el.getAttribute('data-action');
+        if (!action) return;
+        if (action === 'goal-exam-name' || action === 'goal-target-score' || action === 'goal-current-score' || action === 'goal-exam-date') {
+          const gid = el.getAttribute('data-goal-id');
+          state.project.targetGoals = (state.project.targetGoals || []).map(g => {
+            if (g.id !== gid) return g;
+            if (action === 'goal-exam-name') return { ...g, examName: el.value.trim() };
+            if (action === 'goal-target-score') return { ...g, targetScore: el.value.trim() };
+            if (action === 'goal-current-score') return { ...g, currentScore: el.value.trim() };
+            if (action === 'goal-exam-date') return { ...g, examDate: el.value };
+            return g;
+          });
+          clearTimeout(pendingInputSaveTimer);
+          pendingInputSaveTimer = setTimeout(() => saveState(), 250);
+        } else if (action === 'pair-start-time') {
+          const pairId = el.getAttribute('data-pair-id');
+          state.project.pairs = state.project.pairs.map(p =>
+            p.id === pairId ? { ...p, defaultStartTime: el.value || '07:00' } : p
+          );
+          clearTimeout(pendingInputSaveTimer);
+          pendingInputSaveTimer = setTimeout(() => saveState(), 250);
+        }
+      });
+
+      const flushPendingSave = () => {
+        if (pendingInputSaveTimer) {
+          clearTimeout(pendingInputSaveTimer);
+          pendingInputSaveTimer = null;
+        }
+        saveState();
+      };
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flushPendingSave();
+      });
+      window.addEventListener('pagehide', flushPendingSave);
+
       initTheme();
       renderAll();
+      restoreFromIndexedDbIfNeeded();
     })();
   </script>
 </body>
