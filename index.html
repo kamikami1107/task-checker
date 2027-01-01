@@ -67,9 +67,6 @@
           <p id="header-date-label" class="text-xs text-slate-500 dark:text-slate-400 truncate"></p>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
-          <button id="btn-holiday-toggle" type="button" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-semibold border transition-colors min-h-[36px]" title="平日と土日祝の所要時間を切替">
-            <span id="holiday-toggle-label">平日</span>
-          </button>
           <button id="btn-quick-ics" type="button" class="inline-flex items-center justify-center w-9 h-9 rounded-full bg-brand-50 text-brand-600 hover:bg-brand-100 dark:bg-brand-500/15 dark:text-brand-400 transition-colors" title="今日の予定をカレンダー(.ics)出力">
             <i data-lucide="calendar-plus" class="w-4 h-4"></i>
           </button>
@@ -732,9 +729,124 @@
           .replace(/'/g, '&#39;');
       }
 
+      // 内閣府公表に基づく日本の国民の祝日・振替休日・国民の休日（2026〜2028年）
+      const JP_HOLIDAYS = {
+        // 2026年（令和8年）
+        '2026-01-01': '元日',
+        '2026-01-12': '成人の日',
+        '2026-02-11': '建国記念の日',
+        '2026-02-23': '天皇誕生日',
+        '2026-03-20': '春分の日',
+        '2026-04-29': '昭和の日',
+        '2026-05-03': '憲法記念日',
+        '2026-05-04': 'みどりの日',
+        '2026-05-05': 'こどもの日',
+        '2026-05-06': '振替休日',
+        '2026-07-20': '海の日',
+        '2026-08-11': '山の日',
+        '2026-09-21': '敬老の日',
+        '2026-09-22': '国民の休日',
+        '2026-09-23': '秋分の日',
+        '2026-10-12': 'スポーツの日',
+        '2026-11-03': '文化の日',
+        '2026-11-23': '勤労感謝の日',
+        // 2027年（令和9年）
+        '2027-01-01': '元日',
+        '2027-01-11': '成人の日',
+        '2027-02-11': '建国記念の日',
+        '2027-02-23': '天皇誕生日',
+        '2027-03-21': '春分の日',
+        '2027-03-22': '振替休日',
+        '2027-04-29': '昭和の日',
+        '2027-05-03': '憲法記念日',
+        '2027-05-04': 'みどりの日',
+        '2027-05-05': 'こどもの日',
+        '2027-07-19': '海の日',
+        '2027-08-11': '山の日',
+        '2027-09-20': '敬老の日',
+        '2027-09-23': '秋分の日',
+        '2027-10-11': 'スポーツの日',
+        '2027-11-03': '文化の日',
+        '2027-11-23': '勤労感謝の日',
+        // 2028年（令和10年）
+        '2028-01-01': '元日',
+        '2028-01-10': '成人の日',
+        '2028-02-11': '建国記念の日',
+        '2028-02-23': '天皇誕生日',
+        '2028-03-20': '春分の日',
+        '2028-04-29': '昭和の日',
+        '2028-05-03': '憲法記念日',
+        '2028-05-04': 'みどりの日',
+        '2028-05-05': 'こどもの日',
+        '2028-07-17': '海の日',
+        '2028-08-11': '山の日',
+        '2028-09-18': '敬老の日',
+        '2028-09-22': '秋分の日',
+        '2028-10-09': 'スポーツの日',
+        '2028-11-03': '文化の日',
+        '2028-11-23': '勤労感謝の日'
+      };
+
+      function getNthMonday(year, month1Based, nth) {
+        const firstWd = new Date(year, month1Based - 1, 1).getDay();
+        const offset = (1 - firstWd + 7) % 7;
+        return 1 + offset + (nth - 1) * 7;
+      }
+
+      function getBaseHolidayNameForYear(year, month1Based, day) {
+        if (month1Based === 1 && day === 1) return '元日';
+        if (month1Based === 1 && day === getNthMonday(year, 1, 2)) return '成人の日';
+        if (month1Based === 2 && day === 11) return '建国記念の日';
+        if (month1Based === 2 && day === 23) return '天皇誕生日';
+        const vernal = Math.floor(20.8431 + 0.242194 * (year - 1980) - Math.floor((year - 1980) / 4));
+        if (month1Based === 3 && day === vernal) return '春分の日';
+        if (month1Based === 4 && day === 29) return '昭和の日';
+        if (month1Based === 5 && day === 3) return '憲法記念日';
+        if (month1Based === 5 && day === 4) return 'みどりの日';
+        if (month1Based === 5 && day === 5) return 'こどもの日';
+        if (month1Based === 7 && day === getNthMonday(year, 7, 3)) return '海の日';
+        if (month1Based === 8 && day === 11) return '山の日';
+        if (month1Based === 9 && day === getNthMonday(year, 9, 3)) return '敬老の日';
+        const autumnal = Math.floor(23.2488 + 0.242194 * (year - 1980) - Math.floor((year - 1980) / 4));
+        if (month1Based === 9 && day === autumnal) return '秋分の日';
+        if (month1Based === 10 && day === getNthMonday(year, 10, 2)) return 'スポーツの日';
+        if (month1Based === 11 && day === 3) return '文化の日';
+        if (month1Based === 11 && day === 23) return '勤労感謝の日';
+        return '';
+      }
+
+      function getJapaneseHolidayName(dt) {
+        const key = formatDateKey(dt);
+        if (Object.prototype.hasOwnProperty.call(JP_HOLIDAYS, key)) {
+          return JP_HOLIDAYS[key];
+        }
+        const y = dt.getFullYear();
+        if (y >= 2026 && y <= 2028) return '';
+        const m = dt.getMonth() + 1;
+        const d = dt.getDate();
+        const direct = getBaseHolidayNameForYear(y, m, d);
+        if (direct) return direct;
+        // 振替休日判定（日曜の祝日後の最初の非祝日）
+        const prev = new Date(y, m - 1, d - 1);
+        if (prev.getDay() === 0 && getBaseHolidayNameForYear(prev.getFullYear(), prev.getMonth() + 1, prev.getDate())) {
+          return '振替休日';
+        }
+        // 国民の休日判定（前後が祝日の平日）
+        const next = new Date(y, m - 1, d + 1);
+        if (getBaseHolidayNameForYear(prev.getFullYear(), prev.getMonth() + 1, prev.getDate()) &&
+            getBaseHolidayNameForYear(next.getFullYear(), next.getMonth() + 1, next.getDate())) {
+          return '国民の休日';
+        }
+        return '';
+      }
+
+      function isHolidayDate(dt) {
+        const wd = dt.getDay();
+        return wd === 0 || wd === 6 || Boolean(getJapaneseHolidayName(dt));
+      }
+
       function isTodayHoliday() {
-        const wd = new Date().getDay();
-        return isHolidayOverride || wd === 0 || wd === 6;
+        return isHolidayDate(new Date());
       }
 
       function getUnitMinutes(unit, holidayFlag) {
@@ -1376,6 +1488,10 @@
         for (let day = 1; day <= daysInMonth; day++) {
           const dt = new Date(year, month, day);
           const key = formatDateKey(dt);
+          const wd = dt.getDay();
+          const holidayName = getJapaneseHolidayName(dt);
+          const isSunOrHol = wd === 0 || Boolean(holidayName);
+          const isSat = wd === 6 && !holidayName;
           const doneCount = getCompletedSet(key).size;
           const ratio = units.length > 0 ? doneCount / units.length : 0;
           const isSelected = key === selectedKey;
@@ -1388,18 +1504,35 @@
             bgClass = 'bg-emerald-300/80 dark:bg-emerald-700/80 text-emerald-950 dark:text-white font-bold';
           } else if (ratio > 0) {
             bgClass = 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-900 dark:text-emerald-200 font-semibold';
+          } else if (isSunOrHol) {
+            bgClass = 'bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 font-bold border border-rose-200/70 dark:border-rose-800/50';
+          } else if (isSat) {
+            bgClass = 'bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-300 font-bold border border-blue-200/70 dark:border-blue-800/50';
           }
 
+          const dotIndicator = ratio > 0 && (isSunOrHol || isSat)
+            ? `<span class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full ${isSunOrHol ? 'bg-rose-400' : 'bg-blue-400'}"></span>`
+            : '';
+          const subLabel = doneCount > 0
+            ? `<span class="text-[9px] opacity-90 leading-none mt-0.5">${doneCount}/${units.length}</span>`
+            : (holidayName ? `<span class="text-[8px] font-bold leading-none mt-0.5 text-rose-500 dark:text-rose-300">祝</span>` : '');
+
           cellsHtml += `
-            <button type="button" data-action="select-cal-date" data-date="${key}"
-              class="aspect-square rounded-xl flex flex-col items-center justify-center text-xs transition-all ${bgClass} ${
+            <button type="button" data-action="select-cal-date" data-date="${key}" title="${escapeHtml(holidayName || (isSat ? '土曜日' : wd === 0 ? '日曜日' : '平日'))}"
+              class="relative aspect-square rounded-xl flex flex-col items-center justify-center text-xs transition-all ${bgClass} ${
                 isSelected ? 'ring-2 ring-brand-600 ring-offset-2 dark:ring-offset-slate-900' : ''
-              } ${isToday && !isSelected ? 'border border-brand-500' : ''}">
+              } ${isToday && !isSelected ? 'border-2 border-brand-500' : ''}">
+              ${dotIndicator}
               <span>${day}</span>
-              ${doneCount > 0 ? `<span class="text-[9px] opacity-90 leading-none mt-0.5">${doneCount}/${units.length}</span>` : ''}
+              ${subLabel}
             </button>
           `;
         }
+
+        const selHolName = getJapaneseHolidayName(selectedCalendarDate);
+        const selIsHol = isHolidayDate(selectedCalendarDate);
+        const selWdNames = ['日', '月', '火', '水', '木', '金', '土'];
+        const selDateSummary = `${selectedCalendarDate.getFullYear()}年${selectedCalendarDate.getMonth() + 1}月${selectedCalendarDate.getDate()}日（${selWdNames[selectedCalendarDate.getDay()]}${selHolName ? `・${selHolName}` : ''}）`;
 
         return `
           <section class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
@@ -1416,6 +1549,16 @@
               <span class="text-rose-500">日</span><span>月</span><span>火</span><span>水</span><span>木</span><span>金</span><span class="text-blue-500">土</span>
             </div>
             <div class="grid grid-cols-7 gap-1.5">${cellsHtml}</div>
+            <div class="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div class="flex items-center gap-2.5 text-slate-500 dark:text-slate-400">
+                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-rose-100 border border-rose-300 dark:bg-rose-900/60 dark:border-rose-700"></span>日・祝</span>
+                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-blue-100 border border-blue-300 dark:bg-blue-900/60 dark:border-blue-700"></span>土</span>
+                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-slate-200 dark:bg-slate-700"></span>平日</span>
+              </div>
+              <span class="font-bold ${selIsHol ? 'text-rose-600 dark:text-rose-300' : 'text-slate-600 dark:text-slate-300'}">
+                ${escapeHtml(selDateSummary)}：${selIsHol ? '土日祝量' : '平日量'}
+              </span>
+            </div>
           </section>
 
           <section class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
@@ -2111,7 +2254,7 @@
               ${lastSavedAtText ? `オートセーブ有効（最終保存: ${escapeHtml(lastSavedAtText)}）` : 'オートセーブ有効'}
             </div>
             <div class="text-[11px] font-medium text-slate-400 dark:text-slate-500">
-              Version: update11 (2027-01-01)
+              Version: update12 (2027-01-01)
             </div>
           </div>
         `;
@@ -2123,16 +2266,10 @@
         const wdNames = ['日', '月', '火', '水', '木', '金', '土'];
         const holidayFlag = isTodayHoliday();
 
+        const todayHolName = getJapaneseHolidayName(today);
         document.getElementById('header-project-name').textContent = 'TaskChecker';
         document.getElementById('header-date-label').textContent =
-          `${today.getFullYear()}年${today.getMonth() + 1}月${today.getDate()}日（${wdNames[today.getDay()]}）`;
-
-        const holBtn = document.getElementById('btn-holiday-toggle');
-        const holLbl = document.getElementById('holiday-toggle-label');
-        holLbl.textContent = holidayFlag ? '土日祝モード' : '平日モード';
-        holBtn.className = holidayFlag
-          ? 'inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-bold border bg-indigo-50 border-indigo-300 text-indigo-700 dark:bg-indigo-500/20 dark:border-indigo-500/40 dark:text-indigo-300 min-h-[36px]'
-          : 'inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-bold border bg-slate-100 border-slate-200 text-slate-700 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200 min-h-[36px]';
+          `${today.getFullYear()}年${today.getMonth() + 1}月${today.getDate()}日（${wdNames[today.getDay()]}${todayHolName ? `・${todayHolName}` : ''}）｜${holidayFlag ? '土日祝モード自動適用' : '平日モード自動適用'}`;
 
         // Bottom Nav Active State
         document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -2481,12 +2618,6 @@
         } catch (_) {}
         showToast(isDark ? 'ダークモードに切り替えました' : 'ライトモードに切り替えました');
       }
-
-      document.getElementById('btn-holiday-toggle').addEventListener('click', () => {
-        isHolidayOverride = !isHolidayOverride;
-        renderAll();
-        showToast(isTodayHoliday() ? '土日祝モード（休日時間配分）に切替' : '平日モードに切替');
-      });
 
       document.getElementById('btn-quick-ics').addEventListener('click', () => downloadIcs('today'));
       document.getElementById('btn-theme-toggle').addEventListener('click', toggleTheme);
