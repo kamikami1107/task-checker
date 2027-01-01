@@ -955,7 +955,7 @@
               ${nextUnit ? `
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 dark:bg-brand-500/20 dark:text-brand-300">
-                    ${escapeHtml(nextPair ? nextPair.name : '次のステップ')}
+                    ${escapeHtml(nextPair ? nextPair.name : '単独タスク')}
                   </span>
                   <span class="text-xs font-bold text-slate-500 dark:text-slate-400">連続 ${getUnitStreak(nextUnit.id)}日・累計 ${getCumulativeDays(nextUnit.id)}日</span>
                 </div>
@@ -1167,7 +1167,66 @@
           `;
         }).join('');
 
-        return `${wildcardHtml}<div class="space-y-3">${pairsHtml}</div>`;
+        const pairIds = new Set(pairs.map(p => p.id));
+        const standaloneUnits = units.filter(u => !u.pairId || !pairIds.has(u.pairId));
+        const standaloneHtml = standaloneUnits.length > 0 ? (() => {
+          const allDone = standaloneUnits.every(u => todaySet.has(u.id));
+          const totalMin = standaloneUnits.reduce((s, u) => s + getUnitMinutes(u, holidayFlag), 0);
+          return `
+            <section class="rounded-2xl bg-white dark:bg-slate-900 border ${allDone ? 'border-emerald-400/80 dark:border-emerald-700' : 'border-slate-200 dark:border-slate-800'} shadow-sm overflow-hidden">
+              <div class="px-4 py-3 bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-100 dark:border-slate-800 flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <i data-lucide="${allDone ? 'check-circle-2' : 'layers'}" class="w-4 h-4 shrink-0 ${allDone ? 'text-emerald-600' : 'text-slate-500 dark:text-slate-400'}"></i>
+                    <h2 class="text-sm font-extrabold text-slate-900 dark:text-white">単独タスク（ペアなし）</h2>
+                    ${allDone ? '<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-300">すべて達成</span>' : ''}
+                  </div>
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">所属ペアなしの自由枠タスク</p>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <span class="text-[11px] font-bold px-2 py-1 rounded-lg bg-slate-200/70 dark:bg-slate-700 text-slate-700 dark:text-slate-200">${totalMin}分</span>
+                </div>
+              </div>
+              <div class="divide-y divide-slate-100 dark:divide-slate-800">
+                ${standaloneUnits.map(unit => {
+                  const done = todaySet.has(unit.id);
+                  const days = getCumulativeDays(unit.id);
+                  const streak = getUnitStreak(unit.id);
+                  const mins = getUnitMinutes(unit, holidayFlag);
+                  return `
+                    <div class="px-4 py-3 flex items-center gap-3">
+                      <button type="button" data-action="toggle-unit" data-unit-id="${escapeHtml(unit.id)}"
+                        class="w-7 h-7 rounded-lg border-2 flex items-center justify-center shrink-0 transition-all"
+                        style="${done ? `background:${escapeHtml(unit.colorHex)}; border-color:${escapeHtml(unit.colorHex)}; color:#fff;` : 'border-color:#cbd5e1;'}"
+                        aria-label="${escapeHtml(unit.title)} を完了切替">
+                        ${done ? '<i data-lucide="check" class="w-4 h-4"></i>' : ''}
+                      </button>
+                      <div class="min-w-0 flex-1 cursor-pointer" data-action="toggle-unit" data-unit-id="${escapeHtml(unit.id)}">
+                        <div class="text-sm font-bold leading-snug ${done ? 'line-through text-slate-400 dark:text-slate-500' : 'text-slate-900 dark:text-slate-100'}">
+                          ${unit.order}. ${escapeHtml(unit.title)}
+                        </div>
+                        ${unit.material ? `<div class="mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-700 dark:text-slate-300">📱 ${escapeHtml(unit.material)}</div>` : ''}
+                        <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-1">${escapeHtml(unit.subtitle)}</p>
+                        <div class="mt-1.5 flex items-center gap-2 flex-wrap">
+                          <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold"
+                            style="background:${escapeHtml(unit.colorHex)}20; color:${escapeHtml(unit.colorHex)}">
+                            連続 ${streak}日
+                          </span>
+                          <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                            累計 ${days}日
+                          </span>
+                          <span class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">${mins}分</span>
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </section>
+          `;
+        })() : '';
+
+        return `${wildcardHtml}<div class="space-y-3">${pairsHtml}${standaloneHtml}</div>`;
       }
 
       // ===== Tab 2: Calendar Screen =====
@@ -1783,7 +1842,7 @@
                   <div class="min-w-0 flex-1">
                     <div class="text-xs font-bold truncate">${u.order}. ${escapeHtml(u.title)}</div>
                     ${u.material ? `<div class="text-[11px] font-semibold text-brand-700 dark:text-brand-300 truncate">📱 ${escapeHtml(u.material)}</div>` : ''}
-                    <div class="text-[11px] text-slate-500 dark:text-slate-400">平日 ${u.weekdayMinutes}分 / 土日祝 ${u.weekendMinutes}分</div>
+                    <div class="text-[11px] text-slate-500 dark:text-slate-400">平日 ${u.weekdayMinutes}分 / 土日祝 ${u.weekendMinutes}分${!u.pairId ? ' ・ 所属ペア: なし' : ''}</div>
                   </div>
                   <div class="flex items-center gap-1 shrink-0">
                     <button type="button" data-action="open-edit-unit" data-unit-id="${escapeHtml(u.id)}"
@@ -1823,6 +1882,10 @@
               </button>
             </div>
           </section>
+
+          <div class="text-center text-[11px] font-medium text-slate-400 dark:text-slate-500 pt-1 pb-2">
+            Version: update8 (2027-01-01)
+          </div>
         `;
       }
 
@@ -1945,6 +2008,7 @@
               所属ペア
               <select id="edit-u-pair" class="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm">
                 ${pairs.map(p => `<option value="${escapeHtml(p.id)}" ${p.id === unit.pairId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}
+                <option value="" ${!unit.pairId ? 'selected' : ''}>なし</option>
               </select>
             </label>
             <div class="grid grid-cols-2 gap-2">
