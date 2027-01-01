@@ -567,6 +567,7 @@
           }));
           const hasFullToefl = Array.isArray(parsed.examMaster) && parsed.examMaster.some(i => i.preset === 'TOEFL iBT' && i.date >= '2027-05-01');
           parsed.examMaster = (hasAllToeic && hasAllEiken && hasFullToefl) ? parsed.examMaster : createDefaultExamMaster();
+          normalizeUnitOrders(parsed.project);
           return parsed;
         } catch (e) {
           return createInitialState();
@@ -667,6 +668,28 @@
           const totalDays = getCumulativeDays(unitId);
           showToast(willComplete ? `✅ ${unit.title} 完了（累計 ${totalDays}日）` : `↩️ ${unit.title} の完了を取り消しました`);
         }
+      }
+
+      // ペア順→既存順で単元を整列し、通し番号（order）を 1..N の連番へ自動再採番
+      function normalizeUnitOrders(project) {
+        if (!project || !Array.isArray(project.units)) return;
+        const pairOrderMap = {};
+        if (Array.isArray(project.pairs)) {
+          [...project.pairs]
+            .sort((a, b) => (a.order ?? 999) - (b.order ?? 999))
+            .forEach((p, idx) => { pairOrderMap[p.id] = idx; });
+        }
+        const indexed = project.units.map((u, idx) => ({ u, idx }));
+        indexed.sort((a, b) => {
+          const pa = pairOrderMap[a.u.pairId] ?? 999;
+          const pb = pairOrderMap[b.u.pairId] ?? 999;
+          if (pa !== pb) return pa - pb;
+          const oa = typeof a.u.order === 'number' ? a.u.order : 9999;
+          const ob = typeof b.u.order === 'number' ? b.u.order : 9999;
+          if (oa !== ob) return oa - ob;
+          return a.idx - b.idx;
+        });
+        project.units = indexed.map((entry, i) => ({ ...entry.u, order: i + 1 }));
       }
 
       function getSortedPairs() {
@@ -1972,6 +1995,7 @@
           } else {
             state.project.units.push(updatedUnit);
           }
+          normalizeUnitOrders(state.project);
           saveState();
           closeGenericModal();
           renderAll();
@@ -2003,6 +2027,7 @@
               return;
             }
             state.project = parsed;
+            normalizeUnitOrders(state.project);
             saveState();
             closeGenericModal();
             renderAll();
@@ -2181,6 +2206,7 @@
           }
           const uid = target.getAttribute('data-unit-id');
           state.project.units = state.project.units.filter(u => u.id !== uid);
+          normalizeUnitOrders(state.project);
           saveState();
           renderAll();
           showToast('単元を削除しました');
