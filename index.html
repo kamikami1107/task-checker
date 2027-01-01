@@ -12,6 +12,9 @@
   <title>TaskChecker</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+JP:wght@400;500;600;700;800&display=swap');
     :root {
@@ -128,8 +131,20 @@
       const IDB_VERSION = 1;
       const IDB_STORE = 'state';
       const IDB_KEY = 'latest';
+      const FIREBASE_CONFIG_KEY = 'study_flow_pwa_firebase_config_v1';
       let lastSavedAtText = '';
       let pendingInputSaveTimer = null;
+
+      // Firebase Cloud Sync State
+      let fbApp = null;
+      let fbAuth = null;
+      let fbDb = null;
+      let fbUser = null;
+      let fbUnsubSnapshot = null;
+      let fbPushTimer = null;
+      let fbIsApplyingRemote = false;
+      let fbSyncStatus = '未設定';
+      let fbSyncTimeText = '';
       const THEME_KEY = 'study_flow_pwa_theme_v1';
 
       const EXAM_PRESETS = ['IELTS', 'TOEIC', 'TOEFL iBT', '英検', 'カスタム'];
@@ -669,6 +684,9 @@
           idbSaveState(serialized);
           lastSavedAtText = formatTimeNow();
           updateAutoSaveStatusUI();
+          if (typeof scheduleCloudPush === 'function') {
+            scheduleCloudPush();
+          }
         } catch (e) {
           showToast('保存領域への書き込みに失敗しました');
         }
@@ -1998,12 +2016,80 @@
             </div>
           </section>
 
+          <!-- クラウド同期（Firebase 無料枠） -->
+          <section class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 shadow-sm space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="text-sm font-extrabold">クラウド同期（Firebase）</h2>
+              <span id="fb-sync-badge" class="text-[10px] font-bold px-2 py-0.5 rounded-full ${fbUser ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}">
+                ${escapeHtml(fbSyncStatus)}${fbSyncTimeText ? ` (${escapeHtml(fbSyncTimeText)})` : ''}
+              </span>
+            </div>
+            <p class="text-xs text-slate-500 dark:text-slate-400">
+              Firebase の設定を貼り付けてログインすると、iPhone ホーム画面アイコン・Safari・PC 間でタスクと学習履歴がリアルタイムに自動同期されます。
+            </p>
+            ${fbUser ? `
+              <div class="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 p-3 flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">ログイン中</div>
+                  <div class="text-xs font-semibold text-slate-700 dark:text-slate-200 truncate">${escapeHtml(fbUser.email || '')}</div>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button type="button" data-action="fb-sync-now"
+                    class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
+                    今すぐ同期
+                  </button>
+                  <button type="button" data-action="fb-sign-out"
+                    class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold">
+                    ログアウト
+                  </button>
+                </div>
+              </div>
+            ` : `
+              <div class="space-y-2.5">
+                <label class="block text-xs font-bold">
+                  1. Firebase 設定（JSON / firebaseConfig を貼り付け）
+                  <textarea id="fb-config-input" rows="4" placeholder='{"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'
+                    class="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-[11px] font-mono">${escapeHtml(getSavedFirebaseConfigRaw())}</textarea>
+                </label>
+                <div class="flex items-center gap-2">
+                  <button type="button" data-action="fb-save-config"
+                    class="flex-1 py-2 px-3 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold">
+                    設定を保存して接続
+                  </button>
+                  <button type="button" data-action="fb-clear-config"
+                    class="py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-xs font-semibold">
+                    クリア
+                  </button>
+                </div>
+                ${fbAuth ? `
+                  <div class="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                    <div class="text-xs font-bold">2. ログイン（または初回アカウント作成）</div>
+                    <input id="fb-email-input" type="email" autocomplete="email" placeholder="メールアドレス"
+                      class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs" />
+                    <input id="fb-password-input" type="password" autocomplete="current-password" placeholder="パスワード（6文字以上）"
+                      class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs" />
+                    <div class="grid grid-cols-2 gap-2">
+                      <button type="button" data-action="fb-sign-in"
+                        class="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
+                        ログイン
+                      </button>
+                      <button type="button" data-action="fb-sign-up"
+                        class="py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-xs font-bold">
+                        新規登録
+                      </button>
+                    </div>
+                  </div>
+                ` : ''}
+              </div>
+            `}
+          </section>
+
           <div class="text-center space-y-0.5 pt-1 pb-2">
             <div id="autosave-status-label" class="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
               ${lastSavedAtText ? `オートセーブ有効（最終保存: ${escapeHtml(lastSavedAtText)}）` : 'オートセーブ有効'}
             </div>
             <div class="text-[11px] font-medium text-slate-400 dark:text-slate-500">
-              Version: update9 (2027-01-01)
+              Version: update10 (2027-01-01)
             </div>
           </div>
         `;
@@ -2456,6 +2542,62 @@
             input.value = '';
             input.click();
           }
+        } else if (action === 'fb-save-config') {
+          const ta = document.getElementById('fb-config-input');
+          const raw = ta ? ta.value.trim() : '';
+          const cfg = parseFirebaseConfigInput(raw);
+          if (!cfg) {
+            showToast('Firebase 設定の形式が正しくありません（apiKey と projectId が必要です）');
+            return;
+          }
+          try {
+            localStorage.setItem(FIREBASE_CONFIG_KEY, JSON.stringify(cfg));
+          } catch (e) { /* ignore */ }
+          initFirebaseIfConfigured(true);
+          renderAll();
+        } else if (action === 'fb-clear-config') {
+          disconnectFirebase();
+          try {
+            localStorage.removeItem(FIREBASE_CONFIG_KEY);
+          } catch (e) { /* ignore */ }
+          fbSyncStatus = '未設定';
+          fbSyncTimeText = '';
+          renderAll();
+          showToast('Firebase 設定をクリアしました');
+        } else if (action === 'fb-sign-in' || action === 'fb-sign-up') {
+          if (!fbAuth) {
+            showToast('先に Firebase 設定を保存して接続してください');
+            return;
+          }
+          const email = (document.getElementById('fb-email-input')?.value || '').trim();
+          const password = document.getElementById('fb-password-input')?.value || '';
+          if (!email || password.length < 6) {
+            showToast('メールアドレスと6文字以上のパスワードを入力してください');
+            return;
+          }
+          const op = action === 'fb-sign-up'
+            ? fbAuth.createUserWithEmailAndPassword(email, password)
+            : fbAuth.signInWithEmailAndPassword(email, password);
+          op.then(() => {
+            showToast(action === 'fb-sign-up' ? 'アカウントを作成して同期を開始しました' : 'ログインして同期を開始しました');
+          }).catch(err => {
+            const msg = err && err.code === 'auth/email-already-in-use'
+              ? '既に登録済みのメールです。「ログイン」を押してください'
+              : err && err.code === 'auth/invalid-credential'
+                ? 'メールまたはパスワードが一致しません'
+                : '認証に失敗しました：' + (err?.message || 'エラー');
+            showToast(msg);
+          });
+        } else if (action === 'fb-sign-out') {
+          if (fbAuth) {
+            fbAuth.signOut().then(() => {
+              showToast('ログアウトしました（端末のデータは保持されています）');
+            }).catch(() => {});
+          }
+        } else if (action === 'fb-sync-now') {
+          if (fbUser && fbDb) {
+            pushStateToCloud(true);
+          }
         } else if (action === 'reset-default') {
           state.project = createDefaultEnglishProject();
           saveState();
@@ -2791,12 +2933,227 @@
         }
       });
 
+      // ===== Firebase Cloud Sync Helpers =====
+      function getSavedFirebaseConfigRaw() {
+        try {
+          return localStorage.getItem(FIREBASE_CONFIG_KEY) || '';
+        } catch (e) {
+          return '';
+        }
+      }
+
+      function parseFirebaseConfigInput(raw) {
+        if (!raw) return null;
+        const cleaned = raw.trim();
+        try {
+          const parsed = JSON.parse(cleaned);
+          if (parsed && parsed.apiKey && parsed.projectId) return parsed;
+        } catch (e) { /* try JS object snippet below */ }
+        try {
+          const objMatch = cleaned.match(/\{[\s\S]*\}/);
+          if (!objMatch) return null;
+          let jsonish = objMatch[0]
+            .replace(/\/\/.*$/gm, '')
+            .replace(/\/\*[\s\S]*?\*\//g, '')
+            .replace(/([{,]\s*)([a-zA-Z0-9_]+)\s*:/g, '$1"$2":')
+            .replace(/'/g, '"')
+            .replace(/,\s*}/g, '}');
+          const parsed = JSON.parse(jsonish);
+          if (parsed && parsed.apiKey && parsed.projectId) return parsed;
+        } catch (e) {
+          return null;
+        }
+        return null;
+      }
+
+      function updateSyncBadgeUI() {
+        const badge = document.getElementById('fb-sync-badge');
+        if (!badge) return;
+        badge.textContent = fbSyncTimeText ? `${fbSyncStatus} (${fbSyncTimeText})` : fbSyncStatus;
+        badge.className = fbUser
+          ? 'text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300'
+          : 'text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300';
+      }
+
+      function getCloudDocRef() {
+        if (!fbDb || !fbUser) return null;
+        return fbDb.collection('users').doc(fbUser.uid).collection('appData').doc('taskChecker');
+      }
+
+      function pushStateToCloud(showDoneToast) {
+        const ref = getCloudDocRef();
+        if (!ref || fbIsApplyingRemote) return;
+        fbSyncStatus = '同期中';
+        updateSyncBadgeUI();
+        const updatedAt = typeof state.updatedAt === 'number' && state.updatedAt > 0 ? state.updatedAt : Date.now();
+        state.updatedAt = updatedAt;
+        const payload = JSON.stringify(state);
+        ref.set({ payload, updatedAt }, { merge: false }).then(() => {
+          fbSyncStatus = '同期済み';
+          fbSyncTimeText = formatTimeNow();
+          updateSyncBadgeUI();
+          if (showDoneToast) showToast('クラウドと同期しました');
+        }).catch(() => {
+          fbSyncStatus = 'オフライン・待機中';
+          updateSyncBadgeUI();
+          if (showDoneToast) showToast('同期に失敗しました（端末には保存済み）');
+        });
+      }
+
+      function scheduleCloudPush() {
+        if (!fbUser || !fbDb || fbIsApplyingRemote) return;
+        clearTimeout(fbPushTimer);
+        fbPushTimer = setTimeout(() => pushStateToCloud(false), 700);
+      }
+
+      function applyRemoteDataIfNewer(data, isInitial) {
+        if (!data || typeof data.payload !== 'string') return false;
+        const remoteUpdatedAt = typeof data.updatedAt === 'number' ? data.updatedAt : 0;
+        const localUpdatedAt = typeof state.updatedAt === 'number' ? state.updatedAt : 0;
+        if (remoteUpdatedAt <= localUpdatedAt && !isInitial) return false;
+        if (remoteUpdatedAt === localUpdatedAt) return false;
+        if (remoteUpdatedAt < localUpdatedAt) return false;
+        try {
+          const parsed = migrateAndNormalizeState(JSON.parse(data.payload));
+          if (!parsed) return false;
+          fbIsApplyingRemote = true;
+          state = parsed;
+          state.updatedAt = remoteUpdatedAt;
+          const serialized = JSON.stringify(state);
+          try {
+            localStorage.setItem(STORAGE_KEY, serialized);
+            if (state.project?.units?.length > 0) {
+              localStorage.setItem(BACKUP_STORAGE_KEY, serialized);
+            }
+          } catch (e) { /* ignore */ }
+          idbSaveState(serialized);
+          lastSavedAtText = formatTimeNow();
+          fbSyncStatus = '同期済み';
+          fbSyncTimeText = formatTimeNow();
+          renderAll();
+          updateSyncBadgeUI();
+          showToast('クラウドから最新データを反映しました');
+          return true;
+        } catch (e) {
+          return false;
+        } finally {
+          fbIsApplyingRemote = false;
+        }
+      }
+
+      function attachCloudSnapshot() {
+        if (fbUnsubSnapshot) {
+          fbUnsubSnapshot();
+          fbUnsubSnapshot = null;
+        }
+        const ref = getCloudDocRef();
+        if (!ref) return;
+        fbSyncStatus = '同期中';
+        updateSyncBadgeUI();
+        ref.get().then(snap => {
+          if (snap && snap.exists) {
+            const data = snap.data();
+            const remoteUpdatedAt = typeof data?.updatedAt === 'number' ? data.updatedAt : 0;
+            const localUpdatedAt = typeof state.updatedAt === 'number' ? state.updatedAt : 0;
+            if (remoteUpdatedAt > localUpdatedAt) {
+              applyRemoteDataIfNewer(data, true);
+            } else if (localUpdatedAt > remoteUpdatedAt) {
+              pushStateToCloud(false);
+            } else {
+              fbSyncStatus = '同期済み';
+              fbSyncTimeText = formatTimeNow();
+              updateSyncBadgeUI();
+            }
+          } else {
+            pushStateToCloud(false);
+          }
+        }).catch(() => {
+          fbSyncStatus = 'オフライン・待機中';
+          updateSyncBadgeUI();
+        });
+
+        fbUnsubSnapshot = ref.onSnapshot(snap => {
+          if (!snap || !snap.exists) return;
+          if (snap.metadata && snap.metadata.hasPendingWrites) return;
+          applyRemoteDataIfNewer(snap.data(), false);
+        }, () => {
+          fbSyncStatus = 'オフライン・待機中';
+          updateSyncBadgeUI();
+        });
+      }
+
+      function disconnectFirebase() {
+        clearTimeout(fbPushTimer);
+        if (fbUnsubSnapshot) {
+          fbUnsubSnapshot();
+          fbUnsubSnapshot = null;
+        }
+        fbUser = null;
+        fbAuth = null;
+        fbDb = null;
+      }
+
+      function initFirebaseIfConfigured(notify) {
+        if (typeof firebase === 'undefined' || !firebase.initializeApp) {
+          fbSyncStatus = 'オフライン';
+          updateSyncBadgeUI();
+          return;
+        }
+        const raw = getSavedFirebaseConfigRaw();
+        const cfg = parseFirebaseConfigInput(raw);
+        if (!cfg) {
+          fbSyncStatus = '未設定';
+          updateSyncBadgeUI();
+          return;
+        }
+        try {
+          if (fbUnsubSnapshot) {
+            fbUnsubSnapshot();
+            fbUnsubSnapshot = null;
+          }
+          if (firebase.apps && firebase.apps.length > 0) {
+            fbApp = firebase.apps[0];
+          } else {
+            fbApp = firebase.initializeApp(cfg);
+          }
+          fbAuth = firebase.auth();
+          fbDb = firebase.firestore();
+          fbSyncStatus = '未ログイン';
+          updateSyncBadgeUI();
+          fbAuth.onAuthStateChanged(user => {
+            fbUser = user || null;
+            if (fbUser) {
+              attachCloudSnapshot();
+            } else {
+              if (fbUnsubSnapshot) {
+                fbUnsubSnapshot();
+                fbUnsubSnapshot = null;
+              }
+              fbSyncStatus = '未ログイン';
+              fbSyncTimeText = '';
+            }
+            if (activeTab === 'settings') renderAll();
+            else updateSyncBadgeUI();
+          });
+          if (notify) showToast('Firebase に接続しました。ログインしてください');
+        } catch (e) {
+          fbSyncStatus = '設定エラー';
+          updateSyncBadgeUI();
+          if (notify) showToast('Firebase 初期化に失敗しました');
+        }
+      }
+
       const flushPendingSave = () => {
         if (pendingInputSaveTimer) {
           clearTimeout(pendingInputSaveTimer);
           pendingInputSaveTimer = null;
         }
         saveState();
+        if (fbPushTimer) {
+          clearTimeout(fbPushTimer);
+          fbPushTimer = null;
+          pushStateToCloud(false);
+        }
       };
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') flushPendingSave();
@@ -2806,6 +3163,7 @@
       initTheme();
       renderAll();
       restoreFromIndexedDbIfNeeded();
+      initFirebaseIfConfigured(false);
     })();
   </script>
 </body>
